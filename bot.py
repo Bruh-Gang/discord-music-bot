@@ -4,8 +4,11 @@ import asyncio
 import youtube_dl
 import random
 import sys
+from dotenv import load_dotenv
 
-DISCORD_TOKEN = "YOUR_TOKEN_GOES_HERE"
+load_dotenv()
+
+TOKEN = os.getenv('DISCORD_TOKEN')
 
 client = discord.Client(intents=discord.Intents.all())
 
@@ -32,7 +35,6 @@ async def on_message(message):
         
         channel = message.author.voice.channel
         
-        # connect to voice
         vc = await channel.connect()
         
         ydl_opts = {
@@ -48,4 +50,4 @@ async def on_message(message):
         vc.play(discord.FFmpegPCMAudio(url2))
         await message.channel.send(f'playing {info["title"]}')
 
-client.run(DISCORD_TOKEN)
+client.run(TOKEN)
