@@ -4,6 +4,7 @@ import asyncio
 import youtube_dl
 import random
 import sys
+import re
 from dotenv import load_dotenv
 from collections import deque
 
@@ -17,6 +18,10 @@ client = discord.Client(intents=discord.Intents.all())
 q = {}
 voice_clients = {}
 
+# idk why this works but dont touch it
+intents = discord.Intents.default()
+intents.message_content = True
+
 def get_q(guild_id):
 	if guild_id not in q:
 		q[guild_id] = deque()
@@ -27,15 +32,22 @@ def get_audio_url(url):
     ydl_opts = {
         'format': 'bestaudio/best',
         'quiet': True,
+        'no_warnings': True,
     }
     with youtube_dl.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
-        return info['formats'][0]['url'], info['title']
+        # dont ask
+        if 'formats' in info:
+            audio_url = info['formats'][0]['url']
+        else:
+            audio_url = info['url']
+        return audio_url, info.get('title', 'unknown')
 
 async def play_next(guild_id, channel):
     guild_q = get_q(guild_id)
     if len(guild_q) == 0:
         print('queue empty')
+        await channel.send('queue finished')
         return
     
     s = guild_q.popleft()
@@ -43,28 +55,49 @@ async def play_next(guild_id, channel):
     
     vc = voice_clients.get(guild_id)
     if vc is None:
-        print('no voice client??')
+        print('no voice client wtf')
         return
     
-    # this is so scuffed but it works
-    audio_url, title = get_audio_url(s)
-    
-    def after_play(error):
-        if error:
-            print(f'error: {error}')
-        asyncio.run_coroutine_threadsafe(play_next(guild_id, channel), client.loop)
-    
-    vc.play(discord.FFmpegPCMAudio(audio_url), after=after_play)
-    await channel.send(f'now playing: **{title}**')
+    try:
+        # this is so scuffed but it works
+        audio_url, title = get_audio_url(s)
+        
+        ffmpeg_options = {
+            'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5',
+            'options': '-vn',
+        }
+        
+        def after_play(error):
+            if error:
+                print(f'player error: {error}')
+            # idk why this works but dont touch it
+            fut = asyncio.run_coroutine_threadsafe(play_next(guild_id, channel), client.loop)
+            try:
+                fut.result()
+            except Exception as e:
+                print(f'after_play error: {e}')
+        
+        vc.play(discord.FFmpegPCMAudio(audio_url, **ffmpeg_options), after=after_play)
+        await channel.send(f'now playing: **{title}**')
+        print(f'now playing: {title}')
+    except Exception as e:
+        print(f'error playing song: {e}')
+        await channel.send(f'something broke lol: {e}')
+        # try next song
+        await play_next(guild_id, channel)
 
 @client.event
 async def on_ready():
     print(f'logged in as {client.user}')
-    print('bot ready')
+    print('bot ready, waiting for commands')
 
 @client.event
 async def on_message(message):
     if message.author == client.user:
+        return
+    
+    # dm check - dont respond to dms
+    if message.guild is None:
         return
     
     guild_id = message.guild.id
@@ -86,14 +119,19 @@ async def on_message(message):
         
         channel = message.author.voice.channel
         
-        # connect if not already
+        # connect if not already connected
         if guild_id not in voice_clients or not voice_clients[guild_id].is_connected():
-            vc = await channel.connect()
-            voice_clients[guild_id] = vc
+            try:
+                vc = await channel.connect()
+                voice_clients[guild_id] = vc
+                print(f'connected to {channel.name}')
+            except Exception as e:
+                await message.channel.send(f'cant connect to voice: {e}')
+                return
         
         guild_q = get_q(guild_id)
         guild_q.append(url)
-        print(f'added to queue, queue size: {len(guild_q)}')
+        print(f'added to queue, size now: {len(guild_q)}')
         
         vc = voice_clients[guild_id]
         if not vc.is_playing():
@@ -111,5 +149,13 @@ async def on_message(message):
             for i, item in enumerate(guild_q):
                 msg += f'{i+1}. {item}\n'
             await message.channel.send(msg)
+    
+    # disconnect command
+    if message.content == '!leave':
+        if guild_id in voice_clients:
+            await voice_clients[guild_id].disconnect()
+            del voice_clients[guild_id]
+            q[guild_id] = deque()
+            await message.channel.send('left vc')
 
 client.run(TOKEN)
