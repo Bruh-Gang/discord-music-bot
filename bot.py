@@ -17,6 +17,7 @@ client = discord.Client(intents=discord.Intents.all())
 # queue for each server
 q = {}
 voice_clients = {}
+is_paused = {}
 
 # idk why this works but dont touch it
 intents = discord.Intents.default()
@@ -83,7 +84,6 @@ async def play_next(guild_id, channel):
     except Exception as e:
         print(f'error playing song: {e}')
         await channel.send(f'something broke lol: {e}')
-        # try next song
         await play_next(guild_id, channel)
 
 @client.event
@@ -96,7 +96,6 @@ async def on_message(message):
     if message.author == client.user:
         return
     
-    # dm check - dont respond to dms
     if message.guild is None:
         return
     
@@ -119,7 +118,6 @@ async def on_message(message):
         
         channel = message.author.voice.channel
         
-        # connect if not already connected
         if guild_id not in voice_clients or not voice_clients[guild_id].is_connected():
             try:
                 vc = await channel.connect()
@@ -139,6 +137,41 @@ async def on_message(message):
         else:
             await message.channel.send(f'added to queue! position: {len(guild_q)}')
     
+    if message.content == '!skip':
+        vc = voice_clients.get(guild_id)
+        if vc and vc.is_playing():
+            vc.stop()
+            # stop triggers after_play which calls play_next, hopefully lol
+            await message.channel.send('skipped!')
+        else:
+            await message.channel.send('nothing playing rn')
+    
+    if message.content == '!pause':
+        vc = voice_clients.get(guild_id)
+        if vc is None:
+            await message.channel.send('not in a voice channel')
+            return
+        
+        if vc.is_playing():
+            vc.pause()
+            is_paused[guild_id] = True
+            await message.channel.send('paused')
+        elif vc.is_paused():
+            vc.resume()
+            is_paused[guild_id] = False
+            await message.channel.send('resumed')
+        else:
+            await message.channel.send('nothing to pause lol')
+    
+    # !resume just in case people dont know !pause toggles
+    if message.content == '!resume':
+        vc = voice_clients.get(guild_id)
+        if vc and vc.is_paused():
+            vc.resume()
+            await message.channel.send('resumed')
+        else:
+            await message.channel.send('wasnt paused??')
+    
     if message.content == '!queue':
         guild_q = get_q(guild_id)
         if len(guild_q) == 0:
@@ -150,12 +183,21 @@ async def on_message(message):
                 msg += f'{i+1}. {item}\n'
             await message.channel.send(msg)
     
-    # disconnect command
     if message.content == '!leave':
         if guild_id in voice_clients:
             await voice_clients[guild_id].disconnect()
             del voice_clients[guild_id]
             q[guild_id] = deque()
             await message.channel.send('left vc')
+    
+    # !stop clears queue too
+    if message.content == '!stop':
+        vc = voice_clients.get(guild_id)
+        if vc:
+            q[guild_id] = deque()
+            vc.stop()
+            await message.channel.send('stopped and cleared queue')
+        else:
+            await message.channel.send('not playing anything')
 
 client.run(TOKEN)
